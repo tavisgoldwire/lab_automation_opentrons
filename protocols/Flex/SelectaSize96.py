@@ -15,6 +15,17 @@ requirements = {
     'apiLevel': '2.28'
 }
 
+# SETTINGS - aspirations out of the sample (PCR) plate
+# Default aspirate on this pipette: 15 uL/s with 200 uL tips, 22 uL/s with 50 uL tips.
+REMOVE_RATE = 0.25      # x default: 3.75 uL/s (200 tips), 5.5 uL/s (50 tips). Was 0.5
+EXIT_SPEED = 5          # mm/s, tips leave the sample well this slowly after every removal
+REMOVE_Z = 0.0          # above well bottom, supernatant + wash removal. Was 0.1. NOT dry-run tested
+ELUATE_Z = 0.3          # above well bottom, eluate pickup. Was 0.5. NOT dry-run tested
+EXTRA_VOL = 10          # uL drawn past the expected volume to catch liquid trapped by bubbles
+ELUATE_EXTRA_VOL = 5    # same, for the eluate (50 uL tips)
+FINAL_DISP_Z = 4        # above final-plate bottom: 20 uL sits ~3.8 mm deep, so the extra air
+                        # leaves above the eluate instead of bubbling through it
+
 
 def add_parameters(parameters):
     parameters.add_float(
@@ -98,7 +109,10 @@ def run(protocol: protocol_api.ProtocolContext):
     sample_columns = sample_plate.columns()
     
 # FUNCTIONS
-    
+    def slow_exit(well):
+        """Pull the tips straight up out of the well at EXIT_SPEED."""
+        pip96.move_to(well.top(), speed=EXIT_SPEED)
+
 
 # START
     protocol.comment('------STARTING PROTOCOL------')
@@ -119,7 +133,6 @@ def run(protocol: protocol_api.ProtocolContext):
         current_column = sample_columns[col_idx]
         pip96.aspirate(26, water_magbead_mix.bottom(0.3), rate=0.5) #draw up mag bead mix slow
         pip96.dispense(26, current_column[0].top()) #dispense in samples without touching samples
-        pip96.blow_out(current_column[0].top(2)) #blow out residue
 
         if col_idx == 5: #midpoint mix
             pip96.mix(repetitions=5, volume=100, location=water_magbead_mix, rate=1.5)
@@ -133,7 +146,6 @@ def run(protocol: protocol_api.ProtocolContext):
     pip96.pick_up_tip()
     pip96.mix(volume=100, location=sample_plate["A1"], repetitions=10) #mix up the sample with magbeads
     pip96.mix(volume=100, location=sample_plate["A1"], repetitions=10, aspirate_flow_rate=50, dispense_flow_rate=50) #slower mix after
-    pip96.blow_out(sample_plate["A1"].top()) #blow out residuals
     pip96.move_to(sample_plate["A1"].top(z=50)) #retract clear of the plate before the delay + gripper move
 
     # Incubate
@@ -152,10 +164,11 @@ def run(protocol: protocol_api.ProtocolContext):
 # STEP 7: Remove supernatant
     protocol.comment('STEP 7: Remove supernatant')
 
-    pip96.aspirate(50, sample_plate['A1'].bottom(0.1), rate=0.5) #draw up mag bead mix slow 
+    pip96.aspirate(50 + EXTRA_VOL, sample_plate['A1'].bottom(REMOVE_Z), rate=REMOVE_RATE) #draw up mag bead mix slow
     ######### 26 + sample volume? check this
+    slow_exit(sample_plate['A1'])
 
-    pip96.dispense(50, waste.top()) #dispense waste
+    pip96.dispense(50 + EXTRA_VOL, waste.top()) #dispense waste
     pip96.drop_tip(waste_chute) #trash tips
 
 
@@ -172,7 +185,6 @@ def run(protocol: protocol_api.ProtocolContext):
             current_column = sample_columns[col_idx]
             pip96.aspirate(50, dna_wash_buffer.bottom(0.3), rate=0.5)  # dna_wash_buffer asipiration
             pip96.dispense(50, current_column[0].top()) #dispense in samples without touching samples
-            pip96.blow_out(current_column[0].top()) #blow out residue
     
             if col_idx == 5: #midpoint mix
                 pip96.mix(repetitions=5, volume=100, location=dna_wash_buffer, rate=1.5)
@@ -187,11 +199,13 @@ def run(protocol: protocol_api.ProtocolContext):
 
     pip96.configure_nozzle_layout(style=ALL, tip_racks=[wash_tips_50]) #get full tips
     pip96.pick_up_tip()
-    pip96.aspirate(50, sample_plate['A1'].bottom(0.1), rate=0.5) #draw up wash buffer slow (first pass)
+    pip96.aspirate(50, sample_plate['A1'].bottom(REMOVE_Z), rate=REMOVE_RATE) #draw up wash buffer slow (first pass; 50 uL tips are full)
+    slow_exit(sample_plate['A1'])
     pip96.dispense(50, waste.top()) #dispense waste
     pip96.blow_out(waste)
-    pip96.aspirate(10, sample_plate['A1'].bottom(0.1), rate=0.5) #second pass to ensure all residual wash buffer is removed
-    pip96.dispense(10, waste.top())
+    pip96.aspirate(10 + EXTRA_VOL, sample_plate['A1'].bottom(REMOVE_Z), rate=REMOVE_RATE) #second pass to ensure all residual wash buffer is removed
+    slow_exit(sample_plate['A1'])
+    pip96.dispense(10 + EXTRA_VOL, waste.top())
     pip96.drop_tip()
 
 
@@ -205,7 +219,6 @@ def run(protocol: protocol_api.ProtocolContext):
             current_column = sample_columns[col_idx]
             pip96.aspirate(20, dnase_free_water.bottom(0.2), rate=0.25)  # elution aspiration
             pip96.dispense(20, current_column[0].top(), rate = 0.5) #dispense in samples without touching samples
-            pip96.blow_out(current_column[0].top()) #blow out residue
     
             if col_idx == 5: #midpoint mix
                 pip96.mix(repetitions=5, volume=100, location=dnase_free_water, rate=1.5)
@@ -220,7 +233,6 @@ def run(protocol: protocol_api.ProtocolContext):
     pip96.configure_nozzle_layout(style=ALL, tip_racks=[elution_tips_50]) #get full tips
     pip96.pick_up_tip()
     pip96.mix(10, 15, location= sample_plate["A1"]) #match elution add volume so mix doesn't pull air
-    pip96.blow_out()
     pip96.return_tip() #put them back will use for removing elution
 
 
@@ -239,9 +251,9 @@ def run(protocol: protocol_api.ProtocolContext):
 
     pip96.configure_nozzle_layout(style=ALL, tip_racks=[elution_tips_50]) #get full tips
     pip96.pick_up_tip(elution_tips_50['A1'])
-    pip96.aspirate(20, location= sample_plate["A1"].bottom(0.5), rate=0.5)
-    pip96.dispense(20, location= final_elution_plate["A1"].bottom(0.5))
-    pip96.blow_out(final_elution_plate["A1"].top(-0.5))
+    pip96.aspirate(20 + ELUATE_EXTRA_VOL, location= sample_plate["A1"].bottom(ELUATE_Z), rate=REMOVE_RATE)
+    slow_exit(sample_plate['A1'])
+    pip96.dispense(20 + ELUATE_EXTRA_VOL, location= final_elution_plate["A1"].bottom(FINAL_DISP_Z))
     pip96.drop_tip()
 
     protocol.comment('------PROTOCOL COMPLETE------')
