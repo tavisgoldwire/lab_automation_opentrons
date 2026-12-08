@@ -50,6 +50,14 @@ def add_parameters(parameters):
         description="A dry run will skip all delays and speed up movements.",
         default=False
     )
+    parameters.add_int(
+        display_name="Sample Columns",
+        variable_name="sample_columns",
+        description="Columns of samples (8 per column): 6 = 48 samples. Load full-head tip racks to match.",
+        default=12,
+        minimum=1,
+        maximum=12
+    )
 
 
 
@@ -61,6 +69,8 @@ def run(protocol: protocol_api.ProtocolContext):
 # PARAMETERS
     magbead_incubation_time = protocol.params.magbead_incubation_time
     DryRun = protocol.params.DryRun
+    n_cols = protocol.params.sample_columns
+    mid_col = n_cols // 2 - 1 #reservoir re-mix after this column (bead/wash/water add)
 
 # PIPETTES
     pip96 = protocol.load_instrument("flex_96channel_200")
@@ -102,9 +112,11 @@ def run(protocol: protocol_api.ProtocolContext):
     wash_buffer_liquid = protocol.define_liquid("DNA Wash Buffer", "Wash buffer", "#00FF00")
     water_magbead_liquid = protocol.define_liquid("Water + Magnetic Beads", "Water + beads", "#8B4513")
 
-    dnase_free_water.load_liquid(water_liquid, 3000)
-    dna_wash_buffer.load_liquid(wash_buffer_liquid, 6000)
-    water_magbead_mix.load_liquid(water_magbead_liquid, 3347.5)
+    # per-sample volume x samples + the dead volume the 96-sample fills already had
+    n_samples = 8 * n_cols
+    dnase_free_water.load_liquid(water_liquid, 20 * n_samples + 1080)
+    dna_wash_buffer.load_liquid(wash_buffer_liquid, 50 * n_samples + 1200)
+    water_magbead_mix.load_liquid(water_magbead_liquid, 26 * n_samples + 851.5)
 
     sample_columns = sample_plate.columns()
     
@@ -116,6 +128,7 @@ def run(protocol: protocol_api.ProtocolContext):
 
 # START
     protocol.comment('------STARTING PROTOCOL------')
+    protocol.comment(f'{n_samples} samples in columns 1-{n_cols}. B1, B3 and C3 tip racks: tips in columns 1-{n_cols} only.')
     protocol.comment('STEP 1: Pre-mix magnetic bead reservoir')
 
     #partial pick up of 8 channel
@@ -129,12 +142,12 @@ def run(protocol: protocol_api.ProtocolContext):
 
     protocol.comment('STEP 2: Dispense Magbeads')
 
-    for col_idx in range(12):
+    for col_idx in range(n_cols):
         current_column = sample_columns[col_idx]
         pip96.aspirate(26, water_magbead_mix.bottom(0.3), rate=0.5) #draw up mag bead mix slow
         pip96.dispense(26, current_column[0].top()) #dispense in samples without touching samples
 
-        if col_idx == 5: #midpoint mix
+        if col_idx == mid_col: #midpoint mix
             pip96.mix(repetitions=5, volume=100, location=water_magbead_mix, rate=1.5)
             pip96.blow_out(water_magbead_mix)
 
@@ -181,12 +194,12 @@ def run(protocol: protocol_api.ProtocolContext):
     pip96.mix(volume= 100, location=dna_wash_buffer, repetitions= 5, rate=1.5)
     pip96.blow_out(dna_wash_buffer.top())
 
-    for col_idx in range(12):
+    for col_idx in range(n_cols):
             current_column = sample_columns[col_idx]
             pip96.aspirate(50, dna_wash_buffer.bottom(0.3), rate=0.5)  # dna_wash_buffer asipiration
             pip96.dispense(50, current_column[0].top()) #dispense in samples without touching samples
     
-            if col_idx == 5: #midpoint mix
+            if col_idx == mid_col: #midpoint mix
                 pip96.mix(repetitions=5, volume=100, location=dna_wash_buffer, rate=1.5)
                 pip96.blow_out(dna_wash_buffer)
     pip96.drop_tip()
@@ -215,12 +228,12 @@ def run(protocol: protocol_api.ProtocolContext):
     pip96.configure_nozzle_layout(style=COLUMN, start="A12", tip_racks=[transfer_tips_200])
     pip96.pick_up_tip() #grab tips 
 
-    for col_idx in range(12):
+    for col_idx in range(n_cols):
             current_column = sample_columns[col_idx]
             pip96.aspirate(20, dnase_free_water.bottom(0.2), rate=0.25)  # elution aspiration
             pip96.dispense(20, current_column[0].top(), rate = 0.5) #dispense in samples without touching samples
     
-            if col_idx == 5: #midpoint mix
+            if col_idx == mid_col: #midpoint mix
                 pip96.mix(repetitions=5, volume=100, location=dnase_free_water, rate=1.5)
                 pip96.blow_out(dnase_free_water)
     pip96.drop_tip()
