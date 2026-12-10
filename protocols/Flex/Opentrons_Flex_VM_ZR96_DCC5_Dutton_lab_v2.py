@@ -26,6 +26,12 @@ Wall contact (v2)
   The washes go in with the vacuum OFF so they pool above that salt line and rinse it,
   dispensed just above their own pooled level instead of from the top of the well.
   Elution water goes in low with the vacuum off and soaks before the pull.
+
+Spin checks (2026-12-10)
+  Real runs pause after the load pull, the Wash 1 pull, and the Wash 2 pull + dry, so the spin
+  plate can be centrifuged to see what the vacuum left behind. Wash 2 and the dry pull run back to
+  back, so they share one check. The dry-step check is skipped in Centrifuge elution mode, which
+  ends there anyway. Dry runs skip the pauses but still park the wash tip.
 """
 
 from opentrons import protocol_api, types
@@ -36,7 +42,7 @@ metadata = {
     "description": "96-well DNA cleanup on the vacuum manifold: bind, two washes, dry, elute.",
 }
 
-requirements = {"robotType": "Flex", "apiLevel": "2.30"}
+requirements = {"robotType": "Flex", "apiLevel": "2.31"}
 
 # Labware
 CUSTOM = {"namespace": "custom_beta", "version": 3}
@@ -99,6 +105,10 @@ BLOT_SPEED = 10
 BLOT_CONTACT_S = 10
 
 DRY_SHORT_VAC_S = 5
+
+# Spin checks
+PARK_Z = 20                 # mm above the wash trough top: the wash tip waits here during a check
+SPIN_G = "3,000-5,000 x g"  # kit step 5 value; confirm against the manual for steps 3-4
 
 
 def add_parameters(p: protocol_api.ParameterContext):
@@ -269,6 +279,19 @@ def run(ctx: protocol_api.ProtocolContext):
         vm.stop_vacuum_pump()
         ctx.wait_for_tasks([task])
 
+    def spin_check(step, minutes):
+        """Pause so the spin plate can be centrifuged after a vacuum pull."""
+        if pip.has_tip:
+            pip.move_to(wash.top(PARK_Z))   # the wash tip sits in the spin-plate wells; lift it clear
+        if dry:
+            ctx.comment(f"Spin check after {step}: skipped (dry run).")
+            return
+        ctx.pause(
+            f"SPIN CHECK after {step}: lift the spin plate off the collar onto a collection plate, "
+            f"spin {minutes} min at {SPIN_G}, note any liquid that comes through. Return it to "
+            "the collar (A1 back-left, seated flat), then Resume."
+        )
+
     def set_rates(name):
         pip.flow_rate.aspirate, pip.flow_rate.dispense = RATES[name]
 
@@ -373,6 +396,7 @@ def run(ctx: protocol_api.ProtocolContext):
     discard_tip()
     vacuum_off(load_task)
     vacuum(p.vac_pressure, p.vac_time)
+    spin_check("load pull-through", 5)
 
     # ---------------- 4. Two 300 uL washes + dry (kit step 4) ----------------
     # Vacuum OFF while dispensing so each wash pools above the salt line before it is pulled.
@@ -381,6 +405,7 @@ def run(ctx: protocol_api.ProtocolContext):
     set_rates("wash")
     add(WASH_VOL, wash.bottom(ASP_Z), spin_plate["A1"].bottom(WASH_Z + ON_COLLAR_DZ))
     vacuum(p.vac_pressure, p.vac_time)
+    spin_check("Wash 1", 5)
     add(WASH_VOL, wash.bottom(ASP_Z), spin_plate["A1"].bottom(WASH_Z + ON_COLLAR_DZ))
     discard_tip()
     vacuum(p.vac_pressure, p.vac_time)
@@ -392,6 +417,7 @@ def run(ctx: protocol_api.ProtocolContext):
             f"{p.elution_volume} uL water, wait 1 min, centrifuge 3 min at 3,000-5,000 x g (kit step 5)."
         )
         return
+    spin_check("Wash 2 + dry", 15)
 
     # ---------------- 5. Blot, stack on elution plate, elute (kit step 5) ----------------
     ctx.move_labware(collar, vm.manifold_dock, use_gripper=True)
@@ -424,4 +450,7 @@ def run(ctx: protocol_api.ProtocolContext):
 
     hold(p.elution_incubation)
     vacuum(p.elution_pressure, p.elution_time)
-    ctx.comment("Done. Cleaned DNA is in the elution plate on the vacuum module.")
+    ctx.comment(
+        "Done. Cleaned DNA is in the elution plate on the vacuum module. Spin check: note the eluate "
+        f"volume, then spin the stacked plates 3 min at {SPIN_G} to recover what the vacuum left."
+    )
