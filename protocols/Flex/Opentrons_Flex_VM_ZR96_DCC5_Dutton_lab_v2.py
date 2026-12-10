@@ -12,6 +12,7 @@ Deck
   B2 B3 C3  Binding Buffer, Wash Buffer, water    D3  waste chute
   C1        temperature module: on the deck, not used and not loaded here. Nothing may go to C1
   (A1, B1, D1 racks sit on 96-tip adapters)
+  Reagents are in 12-well reservoirs: with full pickup at A1, tip column k draws from well k.
 
 Kit steps -> protocol
   0  Samples: elution plate -> deep-well plate (50 uL tips)
@@ -46,7 +47,9 @@ requirements = {"robotType": "Flex", "apiLevel": "2.31"}
 
 # Labware
 CUSTOM = {"namespace": "custom_beta", "version": 3}
-RESERVOIR = "nest_1_reservoir_290ml"
+RESERVOIR = "nest_12_reservoir_22ml"   # same as the v7 extraction protocols
+RESERVOIR_MAX = 15_000      # uL per reservoir well
+WELL_MARGIN = 1_500         # uL left in each reservoir well after its last draw
 MIX_PLATE = "nest_96_wellplate_2ml_deep"
 TIPRACK = "opentrons_flex_96_tiprack_1000ul"
 ELUTION_TIPRACK = "opentrons_flex_96_tiprack_50ul"
@@ -56,7 +59,6 @@ MIN_BINDING_VOL = 100       # kit footnote 1: at least 100 uL Binding Buffer for
 WASH_VOL = 300              # kit step 4, done twice
 MIX_REPS = 10
 AIR_GAP = 20                # not used at elution: 50 uL tips have no room for one
-TROUGH_MARGIN = 35_000      # fill = use + this. Matches the ~35-40 mL overage in the v6 troughs
 
 # Flow rates, uL/s per channel: (aspirate, dispense)
 RATES = {
@@ -242,16 +244,21 @@ def run(ctx: protocol_api.ProtocolContext):
     # Full pickup; every pick_up_tip names its rack, so automatic tip tracking never decides.
     pip = ctx.load_instrument("flex_96channel_1000", "left", tip_racks=[bind_rack, wash_rack])
 
-    def trough(slot, name, color, use_ul):
-        fill = round(use_ul + TROUGH_MARGIN)
-        well = ctx.load_labware(RESERVOIR, slot, name)["A1"]
-        well.load_liquid(ctx.define_liquid(name, "ZR-96 DCC-5", color), fill)
-        ctx.comment(f"Setup: {slot} {name}: {fill / 1000:.1f} mL")
-        return well
+    def trough(slot, name, color, per_tip_ul):
+        """Fill all 12 wells of a 12-well reservoir with what each tip column draws, plus margin."""
+        reservoir = ctx.load_labware(RESERVOIR, slot, name)
+        fill = round(8 * per_tip_ul + WELL_MARGIN)
+        if fill > RESERVOIR_MAX:
+            raise ValueError(f"{name} needs {fill} uL per well; the reservoir holds {RESERVOIR_MAX}.")
+        liquid = ctx.define_liquid(name, "ZR-96 DCC-5", color)
+        for well in reservoir.wells():
+            well.load_liquid(liquid, fill)
+        ctx.comment(f"Setup: {slot} {name}: {fill / 1000:.1f} mL in each of the 12 wells")
+        return reservoir["A1"]
 
-    binding = trough("B2", "DNA Binding Buffer", "#FF0000", 96 * binding_vol)
-    wash = trough("B3", "DNA Wash Buffer (ethanol added)", "#FFFB00", 96 * 2 * WASH_VOL)
-    water = trough("C3", "Nuclease-free water", "#0048FF", 96 * p.elution_volume)
+    binding = trough("B2", "DNA Binding Buffer", "#FF0000", binding_vol)
+    wash = trough("B3", "DNA Wash Buffer (ethanol added)", "#FFFB00", 2 * WASH_VOL)
+    water = trough("C3", "Nuclease-free water", "#0048FF", p.elution_volume)
     dna = ctx.define_liquid("DNA sample", "Operator-loaded", "#B266FF")
     for well in sample_plate.wells():
         well.load_liquid(dna, sample_vol)
